@@ -1,0 +1,108 @@
+name: aLogin - build and tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: alogin-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Compile, test and package
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v7
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Locate or extract project source
+        id: project
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          POM="$(find . -type f -name pom.xml \
+            -not -path './.git/*' \
+            -not -path './.source-build/*' \
+            -not -path '*/target/*' | sort | head -n 1 || true)"
+
+          if [ -z "$POM" ]; then
+            ARCHIVE="$(find . -maxdepth 3 -type f -name 'aLogin-source-*.zip' \
+              -not -path './.git/*' | sort | head -n 1 || true)"
+
+            if [ -z "$ARCHIVE" ]; then
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              echo "dir=." >> "$GITHUB_OUTPUT"
+              echo "::notice::Workflow instalado. Envie aLogin-source-*.zip (ou os arquivos extraídos) para iniciar o build."
+              exit 0
+            fi
+
+            rm -rf .source-build
+            mkdir -p .source-build
+            unzip -q "$ARCHIVE" -d .source-build
+            POM="$(find .source-build -type f -name pom.xml \
+              -not -path '*/target/*' | sort | head -n 1 || true)"
+          fi
+
+          if [ -z "$POM" ]; then
+            echo "::error::Não foi possível localizar pom.xml no código enviado."
+            exit 1
+          fi
+
+          PROJECT_DIR="$(dirname "$POM")"
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+          echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+          echo "Projeto localizado em: $PROJECT_DIR"
+
+      - name: Build and run all tests
+        if: steps.project.outputs.skip != 'true'
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: mvn --batch-mode --no-transfer-progress clean verify
+
+      - name: Validate the server plugin JAR
+        if: steps.project.outputs.skip != 'true'
+        working-directory: ${{ steps.project.outputs.dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          JAR="target/aLogin.jar"
+          test -s "$JAR"
+          jar tf "$JAR" | grep -Fxq 'plugin.yml'
+          jar tf "$JAR" | grep -Fxq 'br/zeno/alogin/ALogin.class'
+          VERSION="$(unzip -p "$JAR" plugin.yml | sed -n 's/^version:[[:space:]]*//p' | head -n 1)"
+          test "$VERSION" = '10.25.8'
+          echo "JAR validado: $JAR (versão $VERSION)"
+
+      - name: Upload test reports
+        if: always() && steps.project.outputs.skip != 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: aLogin-test-reports-${{ github.run_number }}
+          path: |
+            ${{ steps.project.outputs.dir }}/target/surefire-reports/*.txt
+            ${{ steps.project.outputs.dir }}/target/surefire-reports/*.xml
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Upload compiled JAR
+        if: success() && steps.project.outputs.skip != 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: aLogin-${{ github.run_number }}
+          path: ${{ steps.project.outputs.dir }}/target/aLogin.jar
+          if-no-files-found: error
+          retention-days: 14
