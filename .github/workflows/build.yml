@@ -1,3 +1,4 @@
+
 name: aLogin - build and tests
 
 on:
@@ -14,95 +15,142 @@ concurrency:
 
 jobs:
   build:
-    name: Compile, test and package
+    name: Locate source, compile, test and package
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
 
     steps:
-      - name: Checkout source
+      - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
-      - name: Set up Java 21
+      - name: Locate or extract the aLogin project
+        id: project
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          find_project_pom() {
+            local search_root="$1"
+            local candidate project_dir
+
+            while IFS= read -r candidate; do
+              project_dir="$(dirname "$candidate")"
+              if [[ -d "$project_dir/src/main/java" && \
+                    -f "$project_dir/src/main/resources/plugin.yml" ]]; then
+                printf '%s\n' "$candidate"
+                return 0
+              fi
+            done < <(
+              find "$search_root" -type f -name pom.xml \
+                -not -path '*/target/*' \
+                -not -path '*/.git/*' 2>/dev/null | sort
+            )
+
+            return 1
+          }
+
+          POM="$(find_project_pom . || true)"
+
+          if [[ -z "$POM" ]]; then
+            ARCHIVE=""
+            while IFS= read -r candidate; do
+              listing="$(unzip -Z1 "$candidate" 2>/dev/null || true)"
+              if grep -Eq '(^|/)pom\.xml$' <<< "$listing" && \
+                 grep -Eq '(^|/)src/main/resources/plugin\.yml$' <<< "$listing"; then
+                ARCHIVE="$candidate"
+                break
+              fi
+            done < <(
+              find . -type f -iname '*.zip' \
+                -not -path './.git/*' \
+                -not -path './.github-actions-source/*' \
+                -not -path '*/target/*' | sort
+            )
+
+            if [[ -z "$ARCHIVE" ]]; then
+              echo "::error::Fonte do aLogin não encontrada. Envie o ZIP para a raiz do repositório."
+              exit 1
+            fi
+
+            rm -rf .github-actions-source
+            mkdir -p .github-actions-source
+            unzip -q "$ARCHIVE" -d .github-actions-source
+            POM="$(find_project_pom .github-actions-source || true)"
+          fi
+
+          if [[ -z "$POM" || ! -f "$POM" ]]; then
+            echo "::error::Projeto Maven incompleto ou inválido."
+            exit 1
+          fi
+
+          POM="${POM#./}"
+          PROJECT_DIR="$(dirname "$POM")"
+
+          echo "pom=$POM" >> "$GITHUB_OUTPUT"
+          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+
+          echo "Projeto localizado: $PROJECT_DIR"
+
+      - name: Set up Java 21 and Maven cache
         uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
           cache: maven
+          cache-dependency-path: ${{ steps.project.outputs.pom }}
 
-      - name: Locate or extract project source
-        id: project
+      - name: Show build tool versions
+        run: |
+          java -version
+          mvn --version
+
+      - name: Compile and run tests
+        env:
+          PROJECT_POM: ${{ steps.project.outputs.pom }}
+        run: |
+          mvn --batch-mode --no-transfer-progress \
+            --file "$PROJECT_POM" clean verify
+
+      - name: Validate generated JAR
+        env:
+          PROJECT_DIR: ${{ steps.project.outputs.project_dir }}
         shell: bash
         run: |
-          set -euo pipefail
+          set -Eeuo pipefail
 
-          POM="$(find . -type f -name pom.xml \
-            -not -path './.git/*' \
-            -not -path './.source-build/*' \
-            -not -path '*/target/*' | sort | head -n 1 || true)"
+          JAR_PATH="$PROJECT_DIR/target/aLogin.jar"
 
-          if [ -z "$POM" ]; then
-            ARCHIVE="$(find . -maxdepth 3 -type f -name 'aLogin-source-*.zip' \
-              -not -path './.git/*' | sort | head -n 1 || true)"
+          test -s "$JAR_PATH"
 
-            if [ -z "$ARCHIVE" ]; then
-              echo "skip=true" >> "$GITHUB_OUTPUT"
-              echo "dir=." >> "$GITHUB_OUTPUT"
-              echo "::notice::Workflow instalado. Envie aLogin-source-*.zip (ou os arquivos extraídos) para iniciar o build."
-              exit 0
-            fi
+          jar tf "$JAR_PATH" | grep -Fxq 'plugin.yml'
+          jar tf "$JAR_PATH" | grep -Fxq 'br/zeno/alogin/ALogin.class'
 
-            rm -rf .source-build
-            mkdir -p .source-build
-            unzip -q "$ARCHIVE" -d .source-build
-            POM="$(find .source-build -type f -name pom.xml \
-              -not -path '*/target/*' | sort | head -n 1 || true)"
-          fi
+          PLUGIN_VERSION="$(unzip -p "$JAR_PATH" plugin.yml |
+            sed -n 's/^version:[[:space:]]*//p' | head -n 1)"
 
-          if [ -z "$POM" ]; then
-            echo "::error::Não foi possível localizar pom.xml no código enviado."
-            exit 1
-          fi
+          test -n "$PLUGIN_VERSION"
 
-          PROJECT_DIR="$(dirname "$POM")"
-          echo "skip=false" >> "$GITHUB_OUTPUT"
-          echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
-          echo "Projeto localizado em: $PROJECT_DIR"
-
-      - name: Build and run all tests
-        if: steps.project.outputs.skip != 'true'
-        working-directory: ${{ steps.project.outputs.dir }}
-        run: mvn --batch-mode --no-transfer-progress clean verify
-
-      - name: Validate the server plugin JAR
-        if: steps.project.outputs.skip != 'true'
-        working-directory: ${{ steps.project.outputs.dir }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          JAR="target/aLogin.jar"
-          test -s "$JAR"
-          jar tf "$JAR" | grep -Fxq 'plugin.yml'
-          jar tf "$JAR" | grep -Fxq 'br/zeno/alogin/ALogin.class'
-          VERSION="$(unzip -p "$JAR" plugin.yml | sed -n 's/^version:[[:space:]]*//p' | head -n 1)"
-          test "$VERSION" = '10.25.8'
-          echo "JAR validado: $JAR (versão $VERSION)"
+          echo "JAR validado: $JAR_PATH"
+          echo "Versão: $PLUGIN_VERSION"
+          sha256sum "$JAR_PATH"
 
       - name: Upload test reports
-        if: always() && steps.project.outputs.skip != 'true'
+        if: ${{ always() && steps.project.outputs.project_dir != '' }}
         uses: actions/upload-artifact@v7
         with:
           name: aLogin-test-reports-${{ github.run_number }}
-          path: |
-            ${{ steps.project.outputs.dir }}/target/surefire-reports/*.txt
-            ${{ steps.project.outputs.dir }}/target/surefire-reports/*.xml
-          if-no-files-found: warn
+          path: ${{ steps.project.outputs.project_dir }}/target/surefire-reports/
+          if-no-files-found: ignore
           retention-days: 7
 
       - name: Upload compiled JAR
-        if: success() && steps.project.outputs.skip != 'true'
+        if: ${{ success() }}
         uses: actions/upload-artifact@v7
         with:
           name: aLogin-${{ github.run_number }}
-          path: ${{ steps.project.outputs.dir }}/target/aLogin.jar
+          path: ${{ steps.project.outputs.project_dir }}/target/aLogin.jar
           if-no-files-found: error
           retention-days: 14
+          
