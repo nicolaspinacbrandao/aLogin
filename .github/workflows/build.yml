@@ -25,7 +25,6 @@ jobs:
         with:
           persist-credentials: false
 
-      # The source may be uploaded as a ZIP. Locate/extract it before Maven cache setup.
       - name: Locate or extract aLogin source
         id: project
         shell: bash
@@ -35,7 +34,6 @@ jobs:
           find_project_pom() {
             local search_root="$1"
             local candidate project_dir
-
             while IFS= read -r candidate; do
               project_dir="$(dirname "$candidate")"
               if [[ -d "$project_dir/src/main/java" && \
@@ -46,58 +44,57 @@ jobs:
             done < <(
               find "$search_root" -type f -name pom.xml \
                 -not -path '*/target/*' \
-                -not -path '*/.git/*' 2>/dev/null | sort
+                -not -path '*/.git/*' | sort
             )
             return 1
           }
 
-          POM="$(find_project_pom . || true)"
+          POM=""
+          ARCHIVE="./aLogin-source-10.25.10.zip"
 
-          if [[ -z "$POM" ]]; then
-            ARCHIVE=""
-
-            # Prefer the exact current source package if present.
-            if [[ -f "./aLogin-source-10.25.9.zip" ]]; then
-              ARCHIVE="./aLogin-source-10.25.9.zip"
-            else
-              mapfile -t VALID_ARCHIVES < <(
-                while IFS= read -r candidate; do
-                  listing="$(unzip -Z1 "$candidate" 2>/dev/null || true)"
-                  if grep -Eq '(^|/)pom\.xml$' <<< "$listing" && \
-                     grep -Eq '(^|/)src/main/resources/plugin\.yml$' <<< "$listing" && \
-                     grep -Eq '(^|/)src/main/java/' <<< "$listing"; then
-                    printf '%s\n' "$candidate"
-                  fi
-                done < <(
-                  find . -maxdepth 3 -type f -iname '*.zip' \
-                    -not -path './.git/*' \
-                    -not -path './.github-actions-source/*' \
-                    -not -path '*/target/*' | sort
-                )
-              )
-
-              if [[ "${#VALID_ARCHIVES[@]}" -eq 1 ]]; then
-                ARCHIVE="${VALID_ARCHIVES[0]}"
-              elif [[ "${#VALID_ARCHIVES[@]}" -gt 1 ]]; then
-                echo "::error title=Mais de um ZIP de código-fonte::Deixe somente aLogin-source-10.25.9.zip na raiz do repositório, ou extraia o código-fonte diretamente na raiz. ZIPs encontrados: ${VALID_ARCHIVES[*]}"
-                exit 1
-              fi
-            fi
-
-            if [[ -z "$ARCHIVE" ]]; then
-              echo "::error title=Fonte do aLogin não encontrada::Envie aLogin-source-10.25.9.zip para a raiz do repositório, ou extraia os arquivos do projeto nele. O pacote precisa conter pom.xml, src/main/java e src/main/resources/plugin.yml."
-              exit 1
-            fi
-
-            echo "Extraindo código-fonte: $ARCHIVE"
+          # Prefer this exact package even if an older extracted source tree is present.
+          if [[ -f "$ARCHIVE" ]]; then
+            echo "Extraindo versão oficial: $ARCHIVE"
             rm -rf .github-actions-source
             mkdir -p .github-actions-source
             unzip -q "$ARCHIVE" -d .github-actions-source
             POM="$(find_project_pom .github-actions-source || true)"
+          else
+            POM="$(find_project_pom . || true)"
+          fi
+
+          if [[ -z "$POM" ]]; then
+            mapfile -t VALID_ARCHIVES < <(
+              while IFS= read -r candidate; do
+                listing="$(unzip -Z1 "$candidate" 2>/dev/null || true)"
+                if grep -Eq '(^|/)pom\.xml$' <<< "$listing" && \
+                   grep -Eq '(^|/)src/main/resources/plugin\.yml$' <<< "$listing" && \
+                   grep -Eq '(^|/)src/main/java/' <<< "$listing"; then
+                  printf '%s\n' "$candidate"
+                fi
+              done < <(
+                find . -maxdepth 3 -type f -iname '*.zip' \
+                  -not -path './.git/*' \
+                  -not -path './.github-actions-source/*' \
+                  -not -path '*/target/*' | sort
+              )
+            )
+
+            if [[ "${#VALID_ARCHIVES[@]}" -eq 1 ]]; then
+              ARCHIVE="${VALID_ARCHIVES[0]}"
+              echo "Extraindo pacote único: $ARCHIVE"
+              rm -rf .github-actions-source
+              mkdir -p .github-actions-source
+              unzip -q "$ARCHIVE" -d .github-actions-source
+              POM="$(find_project_pom .github-actions-source || true)"
+            elif [[ "${#VALID_ARCHIVES[@]}" -gt 1 ]]; then
+              echo "::error title=Mais de um ZIP de código-fonte::Deixe somente aLogin-source-10.25.10.zip na raiz, ou mantenha o projeto extraído diretamente no repositório."
+              exit 1
+            fi
           fi
 
           if [[ -z "$POM" || ! -f "$POM" ]]; then
-            echo "::error title=Projeto Maven inválido::Não foi localizado um pom.xml junto com src/main/java e src/main/resources/plugin.yml."
+            echo "::error title=Fonte do aLogin não encontrada::Envie aLogin-source-10.25.10.zip para a raiz do repositório, ou extraia o projeto nele. O projeto precisa conter pom.xml, src/main/java e src/main/resources/plugin.yml."
             exit 1
           fi
 
@@ -105,7 +102,7 @@ jobs:
           PROJECT_DIR="$(dirname "$POM")"
           echo "pom=$POM" >> "$GITHUB_OUTPUT"
           echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
-          echo "Projeto encontrado em: $PROJECT_DIR"
+          echo "Projeto encontrado: $PROJECT_DIR"
           echo "POM: $POM"
 
       - name: Set up Java 21 and Maven cache
@@ -135,7 +132,6 @@ jobs:
         run: |
           set -Eeuo pipefail
           JAR_PATH="$PROJECT_DIR/target/aLogin.jar"
-
           if [[ ! -s "$JAR_PATH" ]]; then
             echo "::error::Maven terminou sem gerar target/aLogin.jar."
             exit 1
@@ -143,10 +139,11 @@ jobs:
 
           jar tf "$JAR_PATH" | grep -Fxq 'plugin.yml'
           jar tf "$JAR_PATH" | grep -Fxq 'br/zeno/alogin/ALogin.class'
+          jar tf "$JAR_PATH" | grep -Fxq 'br/zeno/alogin/placeholder/ALoginExpansion.class'
 
           PLUGIN_VERSION="$(unzip -p "$JAR_PATH" plugin.yml | sed -n 's/^version:[[:space:]]*//p' | head -n 1)"
-          if [[ "$PLUGIN_VERSION" != "10.25.9" ]]; then
-            echo "::error::Versão inesperada dentro do JAR: '${PLUGIN_VERSION:-vazia}' (esperado: 10.25.9). Verifique se o ZIP atualizado foi enviado."
+          if [[ "$PLUGIN_VERSION" != "10.25.10" ]]; then
+            echo "::error::Versão inesperada dentro do JAR: '${PLUGIN_VERSION:-vazia}' (esperado: 10.25.10). Verifique se enviou a fonte atualizada."
             exit 1
           fi
 
@@ -167,7 +164,7 @@ jobs:
         if: ${{ success() }}
         uses: actions/upload-artifact@v4
         with:
-          name: aLogin-10.25.9-${{ github.run_number }}
+          name: aLogin-10.25.10-${{ github.run_number }}
           path: ${{ steps.project.outputs.project_dir }}/target/aLogin.jar
           if-no-files-found: error
           retention-days: 14
