@@ -1,157 +1,231 @@
 
-name: Build aLogin 10.25.24
+name: aLogin 10.25.25 - Paper 26.2 build, tests and package
 
 on:
   push:
-    branches:
-      - main
   pull_request:
-    branches:
-      - main
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: alogin-build-${{ github.ref }}
+  group: alogin-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   build:
-    name: Compile aLogin
+    name: Compile, test and package aLogin
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
 
     steps:
-      - name: Download repository
+      - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
-      - name: Validate and extract source
+      - name: Locate and extract exact source release
+        id: project
         shell: bash
         run: |
-          set -euo pipefail
+          set -Eeuo pipefail
 
-          ARCHIVE="aLogin-source-10.25.24.zip"
-          SOURCE_DIR=".github-actions-source"
-
-          if [ ! -f "$ARCHIVE" ]; then
-            echo "::error::Source archive not found: $ARCHIVE"
+          SOURCE_ZIP="aLogin-source-10.25.25.zip"
+          if [[ ! -f "$SOURCE_ZIP" ]]; then
+            echo "::error title=Source archive missing::Upload $SOURCE_ZIP to the repository root."
             exit 1
           fi
 
-          unzip -tq "$ARCHIVE"
+          rm -rf .github-actions-source
+          mkdir -p .github-actions-source
+          unzip -q "$SOURCE_ZIP" -d .github-actions-source
 
-          rm -rf "$SOURCE_DIR"
-          mkdir -p "$SOURCE_DIR"
-          unzip -q "$ARCHIVE" -d "$SOURCE_DIR"
-
-          POM_COUNT="$(find "$SOURCE_DIR" -type f -name pom.xml | wc -l | tr -d ' ')"
-
-          if [ "$POM_COUNT" != "1" ]; then
-            echo "::error::Expected exactly one pom.xml, found $POM_COUNT"
+          mapfile -t POMS < <(
+            find .github-actions-source -type f -name pom.xml \
+              -not -path '*/target/*' | sort
+          )
+          if [[ "${#POMS[@]}" -ne 1 ]]; then
+            echo "::error title=Invalid source archive::Expected exactly one pom.xml; found ${#POMS[@]}."
             exit 1
           fi
 
-          POM="$(find "$SOURCE_DIR" -type f -name pom.xml -print -quit)"
+          POM="${POMS[0]}"
           PROJECT_DIR="$(dirname "$POM")"
-          PLUGIN_YML="$PROJECT_DIR/src/main/resources/plugin.yml"
-
-          if [ ! -f "$PLUGIN_YML" ]; then
-            echo "::error::plugin.yml not found"
+          [[ -d "$PROJECT_DIR/src/main/java" ]] || {
+            echo "::error::Source archive has no src/main/java directory."
             exit 1
-          fi
-
-          VERSION="$(grep -E '^[[:space:]]*version:' "$PLUGIN_YML" | head -n 1 | sed -E 's/^[^:]*:[[:space:]]*//; s/[[:space:]"]//g')"
-
-          if [ "$VERSION" != "10.25.24" ]; then
-            echo "::error::Expected version 10.25.24, found $VERSION"
+          }
+          [[ -f "$PROJECT_DIR/src/main/resources/plugin.yml" ]] || {
+            echo "::error::Source archive has no src/main/resources/plugin.yml."
             exit 1
-          fi
+          }
 
-          MAIN_CLASS="$(grep -E '^[[:space:]]*main:' "$PLUGIN_YML" | head -n 1 | sed -E 's/^[^:]*:[[:space:]]*//; s/[[:space:]"]//g')"
+          echo "pom=$POM" >> "$GITHUB_OUTPUT"
+          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+          echo "Using source at: $PROJECT_DIR"
 
-          if [ -z "$MAIN_CLASS" ]; then
-            echo "::error::Main class not declared in plugin.yml"
-            exit 1
-          fi
-
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "MAIN_CLASS=$MAIN_CLASS" >> "$GITHUB_ENV"
-
-          echo "Source validated successfully."
-          echo "Version: $VERSION"
-          echo "Main class: $MAIN_CLASS"
-
-      - name: Install Java 25
+      - name: Set up Java 25 and Maven cache
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '25'
+          cache: maven
+          cache-dependency-path: ${{ steps.project.outputs.pom }}
 
-      - name: Compile and run tests
+      - name: Configure Maven repository routes
         shell: bash
         run: |
-          set -euo pipefail
+          set -Eeuo pipefail
+          mkdir -p "$RUNNER_TEMP"
+          cat > "$RUNNER_TEMP/maven-google-settings.xml" <<'XML'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <settings xmlns="http://maven.apache.org/SETTINGS/1.2.0"
+                    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                    xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.2.0 https://maven.apache.org/xsd/settings-1.2.0.xsd">
+            <mirrors>
+              <mirror>
+                <id>google-maven-central</id>
+                <name>Google hosted Maven Central mirror</name>
+                <url>https://maven-central.storage-download.googleapis.com/maven2/</url>
+                <mirrorOf>central</mirrorOf>
+              </mirror>
+            </mirrors>
+          </settings>
+          XML
+          cat > "$RUNNER_TEMP/maven-central-settings.xml" <<'XML'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <settings xmlns="http://maven.apache.org/SETTINGS/1.2.0"
+                    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                    xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.2.0 https://maven.apache.org/xsd/settings-1.2.0.xsd" />
+          XML
 
-          mvn \
-            --batch-mode \
-            --no-transfer-progress \
-            --update-snapshots \
-            -f "$PROJECT_DIR/pom.xml" \
-            clean verify
-
-      - name: Validate compiled JAR
+      - name: Compile, run tests and package with repository fallback
+        env:
+          PROJECT_POM: ${{ steps.project.outputs.pom }}
+          PROJECT_DIR: ${{ steps.project.outputs.project_dir }}
         shell: bash
         run: |
-          set -euo pipefail
+          set -Eeuo pipefail
+          export MAVEN_OPTS="${MAVEN_OPTS:-} -Dmaven.wagon.http.retryHandler.count=5 -Dmaven.artifact.threads=2"
 
-          JAR="$PROJECT_DIR/target/aLogin.jar"
+          # Fresh GitHub runners do not need Maven's clean plugin to remove build output.
+          rm -rf "$PROJECT_DIR/target"
 
-          if [ ! -f "$JAR" ]; then
-            echo "::error::Expected JAR was not generated: $JAR"
-            echo "Available JAR files:"
-            find "$PROJECT_DIR/target" -maxdepth 1 -type f -name "*.jar" -print || true
+          run_maven_route() {
+            local settings_file="$1"
+            local route="$2"
+            local attempt=1
+            local delay=20
+            local log_file
+
+            while [[ "$attempt" -le 3 ]]; do
+              log_file="$RUNNER_TEMP/maven-${route}-${attempt}.log"
+              echo "Maven verify attempt ${attempt}/3 via ${route}..."
+
+              if mvn --batch-mode --no-transfer-progress --update-snapshots \
+                    --settings "$settings_file" --file "$PROJECT_POM" verify \
+                    >"$log_file" 2>&1; then
+                cat "$log_file"
+                return 0
+              else
+                local mvn_status=$?
+              fi
+
+              cat "$log_file"
+
+              # Retry/fallback only when Maven reports repository/network resolution failures.
+              if ! grep -Eqi \
+                '429|Too Many Requests|Could not transfer artifact|Could not find artifact|PluginResolutionException|DependencyResolutionException|Failed to read artifact descriptor|Transfer failed|Connection timed out|Unknown host|Temporary failure in name resolution|status code: 5[0-9][0-9]|PKIX path building failed' \
+                "$log_file"; then
+                echo "Maven failed after reaching project compilation/tests (exit $mvn_status)."
+                return 42
+              fi
+
+              if [[ "$attempt" -lt 3 ]]; then
+                echo "Repository/network issue detected; retrying in ${delay}s."
+                sleep "$delay"
+                delay=$((delay * 2))
+              fi
+              attempt=$((attempt + 1))
+            done
+            return 75
+          }
+
+          if run_maven_route "$RUNNER_TEMP/maven-google-settings.xml" google; then
+            echo "Maven verify passed using the Google mirror."
+          else
+            result=$?
+            if [[ "$result" -eq 42 ]]; then
+              echo "::error title=Compilation or test failure::The project has a source/test error. Review the Java or test diagnostics above."
+              exit 1
+            fi
+
+            echo "Google mirror could not resolve dependencies; trying official Maven Central."
+            if run_maven_route "$RUNNER_TEMP/maven-central-settings.xml" central; then
+              echo "Maven verify passed using official Maven Central."
+            else
+              result=$?
+              if [[ "$result" -eq 42 ]]; then
+                echo "::error title=Compilation or test failure::The project has a source/test error. Review the diagnostics above."
+              else
+                echo "::error title=Maven repositories unavailable::Both repository routes failed after retries. Review the transfer errors above."
+              fi
+              exit 1
+            fi
+          fi
+
+      - name: Validate release JAR
+        env:
+          PROJECT_DIR: ${{ steps.project.outputs.project_dir }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          JAR_PATH="$PROJECT_DIR/target/aLogin.jar"
+
+          if [[ ! -s "$JAR_PATH" ]]; then
+            echo "::error::Build passed but target/aLogin.jar was not generated."
             exit 1
           fi
 
-          jar tf "$JAR" > /tmp/alogin-jar-content.txt
+          jar tf "$JAR_PATH" | grep -Fxq 'plugin.yml'
+          jar tf "$JAR_PATH" | grep -Fxq 'br/zeno/alogin/ALogin.class'
+          jar tf "$JAR_PATH" | grep -Fxq 'br/zeno/alogin/account/AccountManager.class'
+          jar tf "$JAR_PATH" | grep -Fxq 'br/zeno/alogin/authentication/AuthenticationManager.class'
+          jar tf "$JAR_PATH" | grep -Fxq 'br/zeno/alogin/security/GeoIpService.class'
+          jar tf "$JAR_PATH" | grep -Fxq 'br/zeno/alogin/command/LoginCommand.class'
+          jar tf "$JAR_PATH" | grep -Fxq 'br/zeno/alogin/command/RegisterCommand.class'
+          jar tf "$JAR_PATH" | grep -Fxq 'br/zeno/alogin/display/NativeDialogBridge.class'
+          jar tf "$JAR_PATH" | grep -Fxq 'br/zeno/alogin/util/PasswordInputGuard.class'
+          jar tf "$JAR_PATH" | grep -Fxq 'br/zeno/alogin/preauth/PreJoinDialogService.class'
+          jar tf "$JAR_PATH" | grep -Fxq 'br/zeno/alogin/preauth/PreAuthRegistry.class'
+          jar tf "$JAR_PATH" | grep -Fxq 'br/zeno/alogin/authentication/AuthHookCommands.class'
 
-          MAIN_PATH="$(printf '%s' "$MAIN_CLASS" | tr '.' '/')".class
-
-          if ! grep -Fxq "$MAIN_PATH" /tmp/alogin-jar-content.txt; then
-            echo "::error::Plugin main class is missing from the JAR: $MAIN_PATH"
+          PLUGIN_VERSION="$(unzip -p "$JAR_PATH" plugin.yml | sed -n 's/^version:[[:space:]]*//p' | head -n 1)"
+          if [[ "$PLUGIN_VERSION" != '10.25.25' ]]; then
+            echo "::error::Expected plugin version 10.25.25; found '${PLUGIN_VERSION:-empty}'."
             exit 1
           fi
 
-          unzip -p "$JAR" plugin.yml > /tmp/alogin-plugin.yml
+          echo "Validated JAR: $JAR_PATH"
+          echo "Plugin version: $PLUGIN_VERSION"
+          sha256sum "$JAR_PATH"
 
-          JAR_VERSION="$(grep -E '^[[:space:]]*version:' /tmp/alogin-plugin.yml | head -n 1 | sed -E 's/^[^:]*:[[:space:]]*//; s/[[:space:]"]//g')"
-
-          if [ "$JAR_VERSION" != "10.25.24" ]; then
-            echo "::error::Incorrect JAR version: $JAR_VERSION"
-            exit 1
-          fi
-
-          echo "JAR validation passed."
-          echo "Version: $JAR_VERSION"
-          ls -lh "$JAR"
-
-      - name: Upload test reports
-        if: always() && env.PROJECT_DIR != ''
+      - name: Upload JUnit test reports
+        if: ${{ always() && steps.project.outputs.project_dir != '' }}
         uses: actions/upload-artifact@v4
         with:
-          name: aLogin-test-reports
-          path: ${{ env.PROJECT_DIR }}/target/surefire-reports/
+          name: aLogin-test-reports-${{ github.run_number }}
+          path: ${{ steps.project.outputs.project_dir }}/target/surefire-reports/
           if-no-files-found: ignore
           retention-days: 7
 
-      - name: Upload compiled plugin
-        if: success()
+      - name: Upload compiled aLogin JAR
+        if: ${{ success() }}
         uses: actions/upload-artifact@v4
         with:
-          name: aLogin-10.25.24-Java25
-          path: ${{ env.PROJECT_DIR }}/target/aLogin.jar
+          name: aLogin-10.25.25-${{ github.run_number }}
+          path: ${{ steps.project.outputs.project_dir }}/target/aLogin.jar
           if-no-files-found: error
           retention-days: 14
           
