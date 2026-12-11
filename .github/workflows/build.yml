@@ -1,5 +1,5 @@
 
-name: aLogin - build, tests and package
+name: aLogin - Paper 26.2 build, tests and package
 
 on:
   push:
@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   build:
-    name: Locate source, compile, test and package
+    name: Locate source, compile, run tests and package
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
@@ -25,7 +25,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Locate or extract aLogin source
+      - name: Locate or extract aLogin source 10.25.21
         id: project
         shell: bash
         run: |
@@ -44,17 +44,16 @@ jobs:
             done < <(
               find "$search_root" -type f -name pom.xml \
                 -not -path '*/target/*' \
-                -not -path '*/.git/*' | sort
+                -not -path '*/.git/*' 2>/dev/null | sort
             )
             return 1
           }
 
           POM=""
-          ARCHIVE="./aLogin-source-10.25.10.zip"
+          ARCHIVE="./aLogin-source-10.25.21.zip"
 
-          # Prefer this exact package even if an older extracted source tree is present.
           if [[ -f "$ARCHIVE" ]]; then
-            echo "Extraindo versão oficial: $ARCHIVE"
+            echo "Extracting release source: $ARCHIVE"
             rm -rf .github-actions-source
             mkdir -p .github-actions-source
             unzip -q "$ARCHIVE" -d .github-actions-source
@@ -82,19 +81,19 @@ jobs:
 
             if [[ "${#VALID_ARCHIVES[@]}" -eq 1 ]]; then
               ARCHIVE="${VALID_ARCHIVES[0]}"
-              echo "Extraindo pacote único: $ARCHIVE"
+              echo "Extracting the single source archive: $ARCHIVE"
               rm -rf .github-actions-source
               mkdir -p .github-actions-source
               unzip -q "$ARCHIVE" -d .github-actions-source
               POM="$(find_project_pom .github-actions-source || true)"
             elif [[ "${#VALID_ARCHIVES[@]}" -gt 1 ]]; then
-              echo "::error title=Mais de um ZIP de código-fonte::Deixe somente aLogin-source-10.25.10.zip na raiz, ou mantenha o projeto extraído diretamente no repositório."
+              echo "::error title=Multiple source ZIPs::Keep only aLogin-source-10.25.21.zip in the repository root, or extract the source directly into the repository."
               exit 1
             fi
           fi
 
           if [[ -z "$POM" || ! -f "$POM" ]]; then
-            echo "::error title=Fonte do aLogin não encontrada::Envie aLogin-source-10.25.10.zip para a raiz do repositório, ou extraia o projeto nele. O projeto precisa conter pom.xml, src/main/java e src/main/resources/plugin.yml."
+            echo "::error title=aLogin source not found::Upload aLogin-source-10.25.21.zip to the repository root, or extract the project there. Required: pom.xml, src/main/java and src/main/resources/plugin.yml."
             exit 1
           fi
 
@@ -102,53 +101,57 @@ jobs:
           PROJECT_DIR="$(dirname "$POM")"
           echo "pom=$POM" >> "$GITHUB_OUTPUT"
           echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
-          echo "Projeto encontrado: $PROJECT_DIR"
-          echo "POM: $POM"
+          echo "Source folder: $PROJECT_DIR"
+          echo "Maven POM: $POM"
 
-      - name: Set up Java 21 and Maven cache
+      - name: Set up Java 25 and Maven dependency cache
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: '25'
           cache: maven
           cache-dependency-path: ${{ steps.project.outputs.pom }}
 
-      - name: Show build tool versions
+      - name: Show Java and Maven versions
         run: |
           java -version
           mvn --version
 
-      - name: Compile, run tests and package
+      - name: Compile, run full test suite and package
         env:
           PROJECT_POM: ${{ steps.project.outputs.pom }}
         run: >-
           mvn --batch-mode --no-transfer-progress
           --file "$PROJECT_POM" clean verify
 
-      - name: Validate generated JAR
+      - name: Validate compiled JAR
         env:
           PROJECT_DIR: ${{ steps.project.outputs.project_dir }}
         shell: bash
         run: |
           set -Eeuo pipefail
           JAR_PATH="$PROJECT_DIR/target/aLogin.jar"
+
           if [[ ! -s "$JAR_PATH" ]]; then
-            echo "::error::Maven terminou sem gerar target/aLogin.jar."
+            echo "::error::Maven completed without creating target/aLogin.jar."
             exit 1
           fi
 
           jar tf "$JAR_PATH" | grep -Fxq 'plugin.yml'
           jar tf "$JAR_PATH" | grep -Fxq 'br/zeno/alogin/ALogin.class'
-          jar tf "$JAR_PATH" | grep -Fxq 'br/zeno/alogin/placeholder/ALoginExpansion.class'
+          jar tf "$JAR_PATH" | grep -Fxq 'br/zeno/alogin/command/LoginCommand.class'
+          jar tf "$JAR_PATH" | grep -Fxq 'br/zeno/alogin/command/RegisterCommand.class'
+          jar tf "$JAR_PATH" | grep -Fxq 'br/zeno/alogin/preauth/PreJoinDialogService.class'
+          jar tf "$JAR_PATH" | grep -Fxq 'br/zeno/alogin/display/NativeDialogBridge.class'
 
           PLUGIN_VERSION="$(unzip -p "$JAR_PATH" plugin.yml | sed -n 's/^version:[[:space:]]*//p' | head -n 1)"
-          if [[ "$PLUGIN_VERSION" != "10.25.10" ]]; then
-            echo "::error::Versão inesperada dentro do JAR: '${PLUGIN_VERSION:-vazia}' (esperado: 10.25.10). Verifique se enviou a fonte atualizada."
+          if [[ "$PLUGIN_VERSION" != '10.25.21' ]]; then
+            echo "::error::Unexpected JAR version '${PLUGIN_VERSION:-empty}', expected 10.25.21. Remove older source ZIPs and re-upload the current package."
             exit 1
           fi
 
-          echo "JAR validado: $JAR_PATH"
-          echo "Versão: $PLUGIN_VERSION"
+          echo "JAR validated: $JAR_PATH"
+          echo "Plugin version: $PLUGIN_VERSION"
           sha256sum "$JAR_PATH"
 
       - name: Upload test reports
@@ -160,11 +163,11 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-      - name: Upload compiled plugin JAR
+      - name: Upload compiled aLogin JAR
         if: ${{ success() }}
         uses: actions/upload-artifact@v4
         with:
-          name: aLogin-10.25.10-${{ github.run_number }}
+          name: aLogin-10.25.21-${{ github.run_number }}
           path: ${{ steps.project.outputs.project_dir }}/target/aLogin.jar
           if-no-files-found: error
           retention-days: 14
