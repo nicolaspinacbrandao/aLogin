@@ -1,5 +1,5 @@
 
-name: aLogin - Paper 26.2 build, tests and package
+name: aLogin 10.25.22 - Paper 26.2 build, tests and package
 
 on:
   push:
@@ -25,7 +25,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Locate or extract aLogin source 10.25.21
+      - name: Locate or extract aLogin source 10.25.22
         id: project
         shell: bash
         run: |
@@ -50,8 +50,9 @@ jobs:
           }
 
           POM=""
-          ARCHIVE="./aLogin-source-10.25.21.zip"
+          ARCHIVE="./aLogin-source-10.25.22.zip"
 
+          # Always prefer the exact release ZIP to avoid compiling a stale extracted tree.
           if [[ -f "$ARCHIVE" ]]; then
             echo "Extracting release source: $ARCHIVE"
             rm -rf .github-actions-source
@@ -87,13 +88,13 @@ jobs:
               unzip -q "$ARCHIVE" -d .github-actions-source
               POM="$(find_project_pom .github-actions-source || true)"
             elif [[ "${#VALID_ARCHIVES[@]}" -gt 1 ]]; then
-              echo "::error title=Multiple source ZIPs::Keep only aLogin-source-10.25.21.zip in the repository root, or extract the source directly into the repository."
+              echo "::error title=Multiple source ZIPs::Keep only aLogin-source-10.25.22.zip in the repository root, or extract the source directly into the repository."
               exit 1
             fi
           fi
 
           if [[ -z "$POM" || ! -f "$POM" ]]; then
-            echo "::error title=aLogin source not found::Upload aLogin-source-10.25.21.zip to the repository root, or extract the project there. Required: pom.xml, src/main/java and src/main/resources/plugin.yml."
+            echo "::error title=aLogin source not found::Upload aLogin-source-10.25.22.zip to the repository root, or extract the project there. Required: pom.xml, src/main/java and src/main/resources/plugin.yml."
             exit 1
           fi
 
@@ -145,8 +146,8 @@ jobs:
           jar tf "$JAR_PATH" | grep -Fxq 'br/zeno/alogin/display/NativeDialogBridge.class'
 
           PLUGIN_VERSION="$(unzip -p "$JAR_PATH" plugin.yml | sed -n 's/^version:[[:space:]]*//p' | head -n 1)"
-          if [[ "$PLUGIN_VERSION" != '10.25.21' ]]; then
-            echo "::error::Unexpected JAR version '${PLUGIN_VERSION:-empty}', expected 10.25.21. Remove older source ZIPs and re-upload the current package."
+          if [[ "$PLUGIN_VERSION" != '10.25.22' ]]; then
+            echo "::error::Unexpected JAR version '${PLUGIN_VERSION:-empty}', expected 10.25.22. Remove older source ZIPs and re-upload the current package."
             exit 1
           fi
 
@@ -167,7 +168,7 @@ jobs:
         if: ${{ success() }}
         uses: actions/upload-artifact@v4
         with:
-          name: aLogin-10.25.21-${{ github.run_number }}
+          name: aLogin-10.25.22-${{ github.run_number }}
           path: ${{ steps.project.outputs.project_dir }}/target/aLogin.jar
           if-no-files-found: error
           retention-days: 14
