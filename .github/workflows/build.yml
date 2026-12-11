@@ -1,5 +1,5 @@
 
-name: aLogin 10.25.23 - Paper 26.2 build, tests and package
+name: aLogin 10.25.24 - Paper 26.2 build, tests and package
 
 on:
   push:
@@ -25,85 +25,241 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Locate or extract aLogin source 10.25.23
+      - name: Extract base source and apply 10.25.24 fixes
         id: project
         shell: bash
         run: |
           set -Eeuo pipefail
 
-          find_project_pom() {
-            local search_root="$1"
-            local candidate project_dir
-            while IFS= read -r candidate; do
-              project_dir="$(dirname "$candidate")"
-              if [[ -d "$project_dir/src/main/java" && \
-                    -f "$project_dir/src/main/resources/plugin.yml" ]]; then
-                printf '%s\n' "$candidate"
-                return 0
-              fi
-            done < <(
-              find "$search_root" -type f -name pom.xml \
-                -not -path '*/target/*' \
-                -not -path '*/.git/*' 2>/dev/null | sort
-            )
-            return 1
-          }
-
-          POM=""
-          ARCHIVE="./aLogin-source-10.25.23.zip"
-
-          if [[ -f "$ARCHIVE" ]]; then
-            echo "Extracting exact release source: $ARCHIVE"
-            rm -rf .github-actions-source
-            mkdir -p .github-actions-source
-            unzip -q "$ARCHIVE" -d .github-actions-source
-            POM="$(find_project_pom .github-actions-source || true)"
-          else
-            POM="$(find_project_pom . || true)"
-          fi
-
-          if [[ -z "$POM" ]]; then
-            mapfile -t VALID_ARCHIVES < <(
-              while IFS= read -r candidate; do
-                listing="$(unzip -Z1 "$candidate" 2>/dev/null || true)"
-                if grep -Eq '(^|/)pom\.xml$' <<< "$listing" && \
-                   grep -Eq '(^|/)src/main/resources/plugin\.yml$' <<< "$listing" && \
-                   grep -Eq '(^|/)src/main/java/' <<< "$listing"; then
-                  printf '%s\n' "$candidate"
-                fi
-              done < <(
-                find . -maxdepth 3 -type f -iname '*.zip' \
-                  -not -path './.git/*' \
-                  -not -path './.github-actions-source/*' \
-                  -not -path '*/target/*' | sort
-              )
-            )
-            if [[ "${#VALID_ARCHIVES[@]}" -eq 1 ]]; then
-              ARCHIVE="${VALID_ARCHIVES[0]}"
-              echo "Extracting the only valid source archive: $ARCHIVE"
-              rm -rf .github-actions-source
-              mkdir -p .github-actions-source
-              unzip -q "$ARCHIVE" -d .github-actions-source
-              POM="$(find_project_pom .github-actions-source || true)"
-            elif [[ "${#VALID_ARCHIVES[@]}" -gt 1 ]]; then
-              echo "::error title=Multiple source ZIPs::Keep only aLogin-source-10.25.23.zip in the repository root, or extract one source tree into the repository."
-              exit 1
-            fi
-          fi
-
-          if [[ -z "$POM" || ! -f "$POM" ]]; then
-            echo "::error title=aLogin source not found::Upload aLogin-source-10.25.23.zip to the repository root, or extract the project there. Required: pom.xml, src/main/java and src/main/resources/plugin.yml."
+          SOURCE_ZIP="aLogin-source-10.25.23.zip"
+          if [[ ! -f "$SOURCE_ZIP" ]]; then
+            echo "::error title=Base source archive missing::Expected $SOURCE_ZIP in the repository root."
             exit 1
           fi
 
-          POM="${POM#./}"
+          rm -rf .github-actions-source
+          mkdir -p .github-actions-source
+          unzip -q "$SOURCE_ZIP" -d .github-actions-source
+          cat > "$RUNNER_TEMP/aLogin-10.25.24.patch" <<'PATCH'
+          --- a/pom.xml
+          +++ b/pom.xml
+          @@ -5,7 +5,7 @@
+               <modelVersion>4.0.0</modelVersion>
+               <groupId>br.zeno</groupId>
+               <artifactId>aLogin</artifactId>
+          -    <version>10.25.23</version>
+          +    <version>10.25.24</version>
+               <packaging>jar</packaging>
+               <name>aLogin</name>
+               <description>aLogin Professional authentication</description>
+          --- a/src/main/java/br/zeno/alogin/ALogin.java
+          +++ b/src/main/java/br/zeno/alogin/ALogin.java
+          @@ -85,7 +85,7 @@
+            * aLogin - Professional Authentication System for Spigot 1.8.8
+            *
+            * @author Zeno
+          - * @version 10.25.23
+          + * @version 10.25.24
+            */
+           public final class ALogin extends JavaPlugin {
+           
+          --- a/src/main/java/br/zeno/alogin/authentication/AuthenticationManager.java
+          +++ b/src/main/java/br/zeno/alogin/authentication/AuthenticationManager.java
+          @@ -4,6 +4,7 @@
+           
+           import br.zeno.alogin.ALogin;
+           import br.zeno.alogin.account.Account;
+          +import br.zeno.alogin.account.AccountManager;
+           import br.zeno.alogin.api.event.ALoginLoginEvent;
+           import br.zeno.alogin.api.event.ALoginLogoutEvent;
+           import br.zeno.alogin.util.ChatBuffer;
+          --- a/src/main/java/br/zeno/alogin/placeholder/ALoginExpansion.java
+          +++ b/src/main/java/br/zeno/alogin/placeholder/ALoginExpansion.java
+          @@ -33,7 +33,7 @@
+                   try {
+                       return plugin.getDescription().getVersion();
+                   } catch (Exception e) {
+          -            return "10.25.23";
+          +            return "10.25.24";
+                   }
+               }
+           
+          --- a/src/main/java/br/zeno/alogin/placeholder/ZLoginLegacyExpansion.java
+          +++ b/src/main/java/br/zeno/alogin/placeholder/ZLoginLegacyExpansion.java
+          @@ -32,7 +32,7 @@
+                   try {
+                       return plugin.getDescription().getVersion();
+                   } catch (Exception e) {
+          -            return "10.25.23";
+          +            return "10.25.24";
+                   }
+               }
+           
+          --- a/src/main/java/br/zeno/alogin/security/GeoIpService.java
+          +++ b/src/main/java/br/zeno/alogin/security/GeoIpService.java
+          @@ -332,7 +332,7 @@
+                       connection.setConnectTimeout(2500);
+                       connection.setReadTimeout(2500);
+                       connection.setRequestMethod("GET");
+          -            connection.setRequestProperty("User-Agent", "aLogin-GeoIP/10.25.23");
+          +            connection.setRequestProperty("User-Agent", "aLogin-GeoIP/10.25.24");
+                       connection.setRequestProperty("Accept", "text/plain, application/json");
+                       connection.setInstanceFollowRedirects(false);
+                       if (connection.getResponseCode() != 200) {
+          @@ -392,6 +392,37 @@
+                   return parseCommon(json, "regionName", "city", "isp", "org", "as", "country", "countryCode");
+               }
+           
+          +    /**
+          +     * Reads a scalar field from a JSON response. Supports dotted paths for nested
+          +     * objects (for example, "connection.isp"). Missing, null, malformed or
+          +     * non-scalar values return null instead of aborting the GeoIP provider chain.
+          +     */
+          +    static String jsonField(String raw, String path) {
+          +        if (raw == null || raw.trim().isEmpty() || path == null || path.trim().isEmpty()) {
+          +            return null;
+          +        }
+          +        try {
+          +            JsonElement current = JsonParser.parseString(raw);
+          +            String[] parts = path.split("\\.", -1);
+          +            for (String part : parts) {
+          +                if (part == null || part.isEmpty() || current == null || !current.isJsonObject()) {
+          +                    return null;
+          +                }
+          +                JsonObject object = current.getAsJsonObject();
+          +                current = object.get(part);
+          +                if (current == null || current.isJsonNull()) return null;
+          +            }
+          +            if (!current.isJsonPrimitive()) return null;
+          +            String value = current.getAsString();
+          +            if (value == null) return null;
+          +            value = value.trim();
+          +            if (value.isEmpty() || "null".equalsIgnoreCase(value)) return null;
+          +            return value;
+          +        } catch (Exception ignored) {
+          +            return null;
+          +        }
+          +    }
+          +
+               private IpMeta fetchIpWho(String ip) throws Exception {
+                   // ipwho.is — often better city resolution for BR mobile
+                   String json = httpGet("https://ipwho.is/" + ip, 2500);
+          @@ -484,7 +515,7 @@
+                       c.setConnectTimeout(timeoutMs);
+                       c.setReadTimeout(timeoutMs);
+                       c.setRequestMethod("GET");
+          -            c.setRequestProperty("User-Agent", "aLogin-GeoIP/10.25.23");
+          +            c.setRequestProperty("User-Agent", "aLogin-GeoIP/10.25.24");
+                       c.setRequestProperty("Accept", "application/json");
+                       c.setInstanceFollowRedirects(false);
+                       int code = c.getResponseCode();
+          --- a/src/main/resources/VERSION
+          +++ b/src/main/resources/VERSION
+          @@ -1 +1 @@
+          -10.25.23
+          +10.25.24
+          --- a/src/main/resources/config.yml
+          +++ b/src/main/resources/config.yml
+          @@ -5,7 +5,7 @@
+             timeout-seconds: 20
+           
+           config-migration-level: 22
+          -# aLogin 10.25.23
+          +# aLogin 10.25.24
+           # Fontes oficiais: security.yml (login-timeout, ip-limit, bruteforce); premium.yml (confirmacao Premium).
+           # config.yml login.timeout e account-limit sao aliases legados (migration only). — main configuration
+           # Plugin version is defined in plugin.yml (single source of truth for runtime).
+          @@ -151,7 +151,7 @@
+           
+           security-profile: balanced
+           config-schema-version: 10.25.23
+          -version: 10.25.23
+          +version: 10.25.24
+           
+           
+           # Premium (Mojang) — always confirm with player before auto-auth
+          --- a/src/main/resources/plugin.yml
+          +++ b/src/main/resources/plugin.yml
+          @@ -1,5 +1,5 @@
+           name: aLogin
+          -version: 10.25.23
+          +version: 10.25.24
+           main: br.zeno.alogin.ALogin
+           api-version: '1.13'
+           # api-version is used by 1.13+ servers. Spigot/Paper 1.8–1.12 ignore unknown keys;
+          --- /dev/null
+          +++ b/src/test/java/br/zeno/alogin/security/GeoIpJsonFieldTest.java
+          @@ -0,0 +1,43 @@
+          +package br.zeno.alogin.security;
+          +
+          +import org.junit.Test;
+          +
+          +import static org.junit.Assert.assertEquals;
+          +import static org.junit.Assert.assertNull;
+          +
+          +public class GeoIpJsonFieldTest {
+          +    @Test
+          +    public void readsRootScalarFields() {
+          +        String json = "{\"city\":\"Belem\",\"country_code\":\"BR\",\"asn\":15169}";
+          +        assertEquals("Belem", GeoIpService.jsonField(json, "city"));
+          +        assertEquals("BR", GeoIpService.jsonField(json, "country_code"));
+          +        assertEquals("15169", GeoIpService.jsonField(json, "asn"));
+          +    }
+          +
+          +    @Test
+          +    public void readsNestedConnectionFields() {
+          +        String json = "{\"connection\":{\"isp\":\"Example ISP\",\"org\":\"Example Org\",\"asn\":\"AS15169\"}}";
+          +        assertEquals("Example ISP", GeoIpService.jsonField(json, "connection.isp"));
+          +        assertEquals("Example Org", GeoIpService.jsonField(json, "connection.org"));
+          +        assertEquals("AS15169", GeoIpService.jsonField(json, "connection.asn"));
+          +    }
+          +
+          +    @Test
+          +    public void missingNullAndNonScalarValuesReturnNull() {
+          +        String json = "{\"empty\":null,\"object\":{},\"array\":[]}";
+          +        assertNull(GeoIpService.jsonField(json, "missing"));
+          +        assertNull(GeoIpService.jsonField(json, "empty"));
+          +        assertNull(GeoIpService.jsonField(json, "object"));
+          +        assertNull(GeoIpService.jsonField(json, "array"));
+          +        assertNull(GeoIpService.jsonField(json, "object.missing"));
+          +    }
+          +
+          +    @Test
+          +    public void malformedInputAndInvalidPathsFailSafely() {
+          +        assertNull(GeoIpService.jsonField("{not-json", "city"));
+          +        assertNull(GeoIpService.jsonField("{}", ""));
+          +        assertNull(GeoIpService.jsonField(null, "city"));
+          +        assertNull(GeoIpService.jsonField("{}", null));
+          +        assertNull(GeoIpService.jsonField("{\"connection\":null}", "connection.isp"));
+          +    }
+          +}
+          PATCH
+          patch --batch --forward -p1 -d .github-actions-source < "$RUNNER_TEMP/aLogin-10.25.24.patch"
+
+          mapfile -t POMS < <(
+            find .github-actions-source -type f -name pom.xml \
+              -not -path '*/target/*' | sort
+          )
+          if [[ "${#POMS[@]}" -ne 1 ]]; then
+            echo "::error title=Invalid source archive::Expected exactly one pom.xml; found ${#POMS[@]}."
+            exit 1
+          fi
+
+          POM="${POMS[0]}"
           PROJECT_DIR="$(dirname "$POM")"
+          [[ -d "$PROJECT_DIR/src/main/java" ]] || {
+            echo "::error::Source archive has no src/main/java directory."
+            exit 1
+          }
+          [[ -f "$PROJECT_DIR/src/main/resources/plugin.yml" ]] || {
+            echo "::error::Source archive has no src/main/resources/plugin.yml."
+            exit 1
+          }
+
           echo "pom=$POM" >> "$GITHUB_OUTPUT"
           echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
-          echo "Source folder: $PROJECT_DIR"
-          echo "Maven POM: $POM"
 
-      - name: Set up Java 25 and restore Maven cache
+      - name: Set up Java 25 and Maven cache
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -111,7 +267,7 @@ jobs:
           cache: maven
           cache-dependency-path: ${{ steps.project.outputs.pom }}
 
-      - name: Configure Google Maven Central mirror and official fallback
+      - name: Configure Maven repository routes
         shell: bash
         run: |
           set -Eeuo pipefail
@@ -124,7 +280,7 @@ jobs:
             <mirrors>
               <mirror>
                 <id>google-maven-central</id>
-                <name>Google hosted mirror of Maven Central</name>
+                <name>Google hosted Maven Central mirror</name>
                 <url>https://maven-central.storage-download.googleapis.com/maven2/</url>
                 <mirrorOf>central</mirrorOf>
               </mirror>
@@ -138,12 +294,7 @@ jobs:
                     xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.2.0 https://maven.apache.org/xsd/settings-1.2.0.xsd" />
           XML
 
-      - name: Show Java and Maven versions
-        run: |
-          java -version
-          mvn --version
-
-      - name: Compile, run tests and package (mirror + retry + fallback)
+      - name: Compile, run tests and package with repository fallback
         env:
           PROJECT_POM: ${{ steps.project.outputs.pom }}
           PROJECT_DIR: ${{ steps.project.outputs.project_dir }}
@@ -151,62 +302,70 @@ jobs:
         run: |
           set -Eeuo pipefail
           export MAVEN_OPTS="${MAVEN_OPTS:-} -Dmaven.wagon.http.retryHandler.count=5 -Dmaven.artifact.threads=2"
-
-          # GitHub-hosted runners are fresh; remove any target directory directly.
-          # This avoids resolving maven-clean-plugin just to delete an empty build output.
           rm -rf "$PROJECT_DIR/target"
 
-          run_with_retries() {
+          run_maven_route() {
             local settings_file="$1"
-            local label="$2"
+            local route="$2"
             local attempt=1
             local delay=20
-            local log_file="$RUNNER_TEMP/maven-${label}.log"
+            local log_file
+
             while [[ "$attempt" -le 3 ]]; do
-              echo "Maven attempt ${attempt}/3 using ${label} repository route..."
+              log_file="$RUNNER_TEMP/maven-${route}-${attempt}.log"
+              echo "Maven verify attempt ${attempt}/3 via ${route}..."
+
               if mvn --batch-mode --no-transfer-progress --update-snapshots \
                     --settings "$settings_file" --file "$PROJECT_POM" verify \
                     >"$log_file" 2>&1; then
                 cat "$log_file"
                 return 0
               else
-                local status=$?
+                local mvn_status=$?
               fi
+
               cat "$log_file"
-              # Do not repeat source/test failures. Retry only repository transfer/resolution failures.
-              if ! grep -Eqi '429|Too Many Requests|Could not transfer artifact|Could not find artifact|PluginResolutionException|DependencyResolutionException|Transfer failed' "$log_file"; then
+              if ! grep -Eqi \
+                '429|Too Many Requests|Could not transfer artifact|Could not find artifact|PluginResolutionException|DependencyResolutionException|Failed to read artifact descriptor|Transfer failed|Connection timed out|Unknown host|Temporary failure in name resolution|status code: 5[0-9][0-9]|PKIX path building failed' \
+                "$log_file"; then
+                echo "Maven failed after reaching project compilation/tests (exit $mvn_status)."
                 return 42
               fi
+
               if [[ "$attempt" -lt 3 ]]; then
-                echo "Repository throttled/unavailable; waiting ${delay}s before retry."
+                echo "Repository/network issue detected; retrying in ${delay}s."
                 sleep "$delay"
                 delay=$((delay * 2))
               fi
               attempt=$((attempt + 1))
             done
-            return 1
+            return 75
           }
 
-          if run_with_retries "$RUNNER_TEMP/maven-google-settings.xml" google; then
-            echo "Build succeeded through Google Maven Central mirror."
+          if run_maven_route "$RUNNER_TEMP/maven-google-settings.xml" google; then
+            echo "Maven verify passed using the Google mirror."
           else
             result=$?
             if [[ "$result" -eq 42 ]]; then
-              echo "::error title=Compilation or test failure::Maven reached the project build; fixing source/test failures is required. Repository fallback was not used."
+              echo "::error title=Compilation or test failure::Review Java/test diagnostics above."
               exit 1
             fi
-            echo "Google mirror did not resolve all artifacts; trying official Maven Central."
-            # Re-run from the existing local Maven cache; only unresolved artifacts need downloading.
-            if run_with_retries "$RUNNER_TEMP/maven-central-settings.xml" central; then
-              echo "Build succeeded through official Maven Central."
+
+            echo "Google mirror failed; trying official Maven Central."
+            if run_maven_route "$RUNNER_TEMP/maven-central-settings.xml" central; then
+              echo "Maven verify passed using official Maven Central."
             else
               result=$?
-              echo "::error title=Maven build failed::The repository retry/fallback path did not complete successfully (status $result). Inspect the Maven log above."
+              if [[ "$result" -eq 42 ]]; then
+                echo "::error title=Compilation or test failure::Review diagnostics above."
+              else
+                echo "::error title=Maven repositories unavailable::Both repository routes failed after retries."
+              fi
               exit 1
             fi
           fi
 
-      - name: Validate compiled JAR and release version
+      - name: Validate release JAR
         env:
           PROJECT_DIR: ${{ steps.project.outputs.project_dir }}
         shell: bash
@@ -215,24 +374,27 @@ jobs:
           JAR_PATH="$PROJECT_DIR/target/aLogin.jar"
 
           if [[ ! -s "$JAR_PATH" ]]; then
-            echo "::error::Maven verify completed without creating target/aLogin.jar."
+            echo "::error::Build passed but target/aLogin.jar was not generated."
             exit 1
           fi
 
           jar tf "$JAR_PATH" | grep -Fxq 'plugin.yml'
           jar tf "$JAR_PATH" | grep -Fxq 'br/zeno/alogin/ALogin.class'
+          jar tf "$JAR_PATH" | grep -Fxq 'br/zeno/alogin/account/AccountManager.class'
+          jar tf "$JAR_PATH" | grep -Fxq 'br/zeno/alogin/authentication/AuthenticationManager.class'
+          jar tf "$JAR_PATH" | grep -Fxq 'br/zeno/alogin/security/GeoIpService.class'
           jar tf "$JAR_PATH" | grep -Fxq 'br/zeno/alogin/command/LoginCommand.class'
           jar tf "$JAR_PATH" | grep -Fxq 'br/zeno/alogin/command/RegisterCommand.class'
           jar tf "$JAR_PATH" | grep -Fxq 'br/zeno/alogin/display/NativeDialogBridge.class'
           jar tf "$JAR_PATH" | grep -Fxq 'br/zeno/alogin/util/PasswordInputGuard.class'
 
           PLUGIN_VERSION="$(unzip -p "$JAR_PATH" plugin.yml | sed -n 's/^version:[[:space:]]*//p' | head -n 1)"
-          if [[ "$PLUGIN_VERSION" != '10.25.23' ]]; then
-            echo "::error::Unexpected JAR version '${PLUGIN_VERSION:-empty}', expected 10.25.23."
+          if [[ "$PLUGIN_VERSION" != '10.25.24' ]]; then
+            echo "::error::Expected version 10.25.24; found '${PLUGIN_VERSION:-empty}'."
             exit 1
           fi
 
-          echo "JAR validated: $JAR_PATH"
+          echo "Validated JAR: $JAR_PATH"
           echo "Plugin version: $PLUGIN_VERSION"
           sha256sum "$JAR_PATH"
 
@@ -249,7 +411,7 @@ jobs:
         if: ${{ success() }}
         uses: actions/upload-artifact@v4
         with:
-          name: aLogin-10.25.23-${{ github.run_number }}
+          name: aLogin-10.25.24-${{ github.run_number }}
           path: ${{ steps.project.outputs.project_dir }}/target/aLogin.jar
           if-no-files-found: error
           retention-days: 14
